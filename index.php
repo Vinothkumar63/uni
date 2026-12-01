@@ -16,7 +16,14 @@ const UDVP_APP_TITLE = 'Universal Data Visualization Platform';
 const UDVP_VERSION = '1.0.0-m1';
 
 define('UDVP_ROOT_DIR', __DIR__);
-define('UDVP_RUNTIME_DIR', getenv('UDVP_RUNTIME_DIR') ?: (dirname(__DIR__) . DIRECTORY_SEPARATOR . 'udvp_runtime'));
+$_udvpPreferredRuntime = getenv('UDVP_RUNTIME_DIR') ?: (dirname(__DIR__) . DIRECTORY_SEPARATOR . 'udvp_runtime');
+if (!@is_dir($_udvpPreferredRuntime)) {
+    @mkdir($_udvpPreferredRuntime, 0750, true);
+}
+if (!@is_dir($_udvpPreferredRuntime) || !@is_writable($_udvpPreferredRuntime)) {
+    $_udvpPreferredRuntime = __DIR__ . DIRECTORY_SEPARATOR . 'udvp_runtime';
+}
+define('UDVP_RUNTIME_DIR', $_udvpPreferredRuntime);
 define('UDVP_STORAGE_DIR', UDVP_RUNTIME_DIR . DIRECTORY_SEPARATOR . 'storage');
 define('UDVP_UPLOAD_DIR', UDVP_RUNTIME_DIR . DIRECTORY_SEPARATOR . 'uploads');
 define('UDVP_LOG_DIR', UDVP_RUNTIME_DIR . DIRECTORY_SEPARATOR . 'logs');
@@ -77,22 +84,38 @@ final class UdvpDatabase
         if (self::$pdo !== null) {
             return self::$pdo;
         }
+        $dbName = preg_replace('/[^a-zA-Z0-9_]/', '', $cfg['name']) ?: 'udvp';
+        $options = [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES => false,
+        ];
         try {
-            $dsnNoDb = sprintf('mysql:host=%s;port=%s;charset=utf8mb4', $cfg['host'], $cfg['port']);
-            $options = [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                PDO::ATTR_EMULATE_PREPARES => false,
-            ];
-            $pdo = new PDO($dsnNoDb, $cfg['user'], $cfg['pass'], $options);
-            $dbName = preg_replace('/[^a-zA-Z0-9_]/', '', $cfg['name']) ?: 'udvp';
-            $pdo->exec("CREATE DATABASE IF NOT EXISTS `{$dbName}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-            $pdo->exec("USE `{$dbName}`");
+            // Try direct DB connection first (required on free shared hosts without CREATE DATABASE privilege)
+            $dsnWithDb = sprintf('mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4', $cfg['host'], $cfg['port'], $dbName);
+            $pdo = new PDO($dsnWithDb, $cfg['user'], $cfg['pass'], $options);
             self::migrate($pdo);
             self::$pdo = $pdo;
             return self::$pdo;
+        } catch (PDOException $e) {
+            if ((int)($e->errorInfo[1] ?? 0) === 1049) {
+                try {
+                    $dsnNoDb = sprintf('mysql:host=%s;port=%s;charset=utf8mb4', $cfg['host'], $cfg['port']);
+                    $pdo = new PDO($dsnNoDb, $cfg['user'], $cfg['pass'], $options);
+                    $pdo->exec("CREATE DATABASE IF NOT EXISTS `{$dbName}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+                    $pdo->exec("USE `{$dbName}`");
+                    self::migrate($pdo);
+                    self::$pdo = $pdo;
+                    return self::$pdo;
+                } catch (Throwable $inner) {
+                    $e = $inner;
+                }
+            }
+            self::$connectionError = 'Database connection unavailable. Please verify DB host, name, user, and password.';
+            UdvpRuntime::logError('DB connection failed', ['error' => $e->getMessage()]);
+            return null;
         } catch (Throwable $e) {
-            self::$connectionError = 'Database connection unavailable. Please ensure MariaDB/MySQL is running and accessible.';
+            self::$connectionError = 'Database connection unavailable. Please verify DB host, name, user, and password.';
             UdvpRuntime::logError('DB connection failed', ['error' => $e->getMessage()]);
             return null;
         }
