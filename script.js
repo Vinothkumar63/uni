@@ -835,18 +835,21 @@
     const dsClass = intel.datasetClass;
 
     const accentClasses = ['', 'accent-blue', 'accent-amber', 'accent-slate'];
-    const hasTrends = data.trends.length > 0;
-    const hasMachines = data.machines.length > 0;
-    const hasUniversal = !!data.universalBreakdown;
-    const hasSecNum = !!data.secondaryNumericChart;
     const allowed = state.bootstrap.allowedSections || [];
+    const viz = data.visualizations || { charts: [], heatmap: [], catalogue: null };
+    const chartsList = viz.charts || [];
+    const heatmapList = viz.heatmap || [];
+    const catalogue = viz.catalogue || null;
 
-    const primaryTitle = hasTrends
-      ? 'Time-Series Trend'
-      : (hasUniversal ? `Category Distribution — ${esc(data.universalBreakdown.field)}` : 'Primary Trend Analysis');
-    const secondaryTitle = hasMachines
-      ? 'Machine Output Comparison'
-      : (hasSecNum ? esc(data.secondaryNumericChart.title) : 'Dataset Structure & Readiness');
+    const chartTypeLabel = (t) => ({
+      doughnut: 'Donut',
+      pie: 'Pie',
+      horizontal_bar: 'Horizontal Bar',
+      bar: 'Vertical Bar',
+      line: 'Line',
+      area: 'Area',
+      scatter: 'Scatter'
+    }[t] || t);
 
     bodyEl.innerHTML = `
       <div class="intel-banner">
@@ -893,94 +896,80 @@
         `}
       </div>
 
-      <div class="command-grid">
-        <div class="card">
-          <div class="card-header">
-            <h2 class="card-title">${primaryTitle}</h2>
-            <span class="badge badge-teal">${hasTrends ? `${data.trends.length} intervals` : (hasUniversal ? `${data.universalBreakdown.groupsCount} categories` : 'Not applicable')}</span>
-          </div>
-          ${hasTrends
-            ? `<div class="chart-box"><canvas id="chart-overview-trend"></canvas></div>
-               <div class="chart-meta"><span>Measured: Output Qty</span><span>Aggregation: SUM</span><span>Dimension: Time Bucket</span><span>Buckets: ${data.trends.length}</span><span class="badge badge-success">Meaningful</span></div>`
-            : (hasUniversal
-                ? `<div class="chart-box"><canvas id="chart-overview-universal"></canvas></div>
-                   <div class="chart-meta"><span>Measured: ${esc(data.universalBreakdown.measured)}</span><span>Aggregation: ${esc(data.universalBreakdown.aggregation)}</span><span>Dimension: ${esc(data.universalBreakdown.dimension)}</span><span>Groups: ${data.universalBreakdown.groupsCount} (${data.universalBreakdown.recordsCount} rows)</span><span class="badge badge-success">Meaningful</span></div>`
-                : `<div class="compact-notice"><span>No timestamp or low-cardinality category column detected for a frequency chart. Inspect the attribute table below instead.</span>${mapActionBtn}</div>`)}
+      ${chartsList.length ? `
+        <div class="viz-grid">
+          ${chartsList.map((ch, idx) => `
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">${esc(ch.title)}</h2>
+                  <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">${esc(ch.explanation)}</div>
+                </div>
+                ${ch.compatibleTypes && ch.compatibleTypes.length > 1 ? `
+                  <select class="viz-type-select" data-viz-idx="${idx}" aria-label="Change chart type">
+                    ${ch.compatibleTypes.map((t) => `<option value="${esc(t)}" ${t === ch.type ? 'selected' : ''}>${esc(chartTypeLabel(t))}</option>`).join('')}
+                  </select>
+                ` : `<span class="badge badge-blue">${esc(chartTypeLabel(ch.type))}</span>`}
+              </div>
+              <div class="chart-box"><canvas id="ov-viz-${idx}"></canvas></div>
+              <div class="chart-meta">
+                <span>Measured: ${esc(ch.measured)}</span>
+                <span>Agg: ${esc(ch.aggregation)}</span>
+                <span>Dimension: ${esc(ch.dimension)}</span>
+              </div>
+            </div>
+          `).join('')}
         </div>
+      ` : `
+        <div class="card" style="margin-bottom:18px;">
+          <div class="compact-notice">
+            <span>No statistical distributions or time-series charts were applicable to this dataset. Inspect the completeness matrix and catalogue below.</span>
+            ${mapActionBtn}
+          </div>
+        </div>
+      `}
 
-        <div class="card">
+      ${heatmapList.length ? `
+        <div class="card" style="margin-bottom:18px;">
           <div class="card-header">
-            <h2 class="card-title">${secondaryTitle}</h2>
-            <span class="badge badge-blue">${hasMachines ? `${data.machineCount} machines` : (hasSecNum ? `${data.secondaryNumericChart.items.length} groups` : `${data.recordCount} rows`)}</span>
+            <h2 class="card-title">Field Completeness Heatmap (${heatmapList.length} fields)</h2>
+            <span class="badge badge-teal">Color-coded by % non-empty</span>
           </div>
-          ${hasMachines
-            ? `<div class="chart-box"><canvas id="chart-overview-machines"></canvas></div>
-               <div class="chart-meta"><span>Measured: Total Output</span><span>Aggregation: SUM</span><span>Dimension: machine_id</span><span>Machines: ${data.machineCount}</span></div>`
-            : (hasSecNum
-                ? `<div class="chart-box"><canvas id="chart-overview-secnum"></canvas></div>
-                   <div class="chart-meta"><span>Measured: ${esc(data.secondaryNumericChart.metric)}</span><span>Aggregation: ${esc(data.secondaryNumericChart.aggregation)}</span><span>Dimension: ${esc(data.secondaryNumericChart.dimension)}</span><span class="badge badge-success">Meaningful</span></div>`
-                : `
-                  <div class="insight-list">
-                    <div class="insight-item">
-                      <div class="insight-title">Dataset Coverage</div>
-                      <div class="insight-detail">${data.universalFields?.length || 0} columns detected across ${data.recordCount} validated records.</div>
-                    </div>
-                    ${mapActionBtn ? `<div>${mapActionBtn}</div>` : ''}
-                  </div>
-                `)}
+          <div class="heatmap-grid">
+            ${heatmapList.map((h) => {
+              const cls = h.presentPct >= 95 ? 'hm-high' : (h.presentPct >= 60 ? 'hm-mid' : 'hm-low');
+              return `
+                <div class="heatmap-cell ${cls}" title="${esc(h.field)}: ${h.presentPct}% complete (${h.missingCount} missing)">
+                  <div class="heatmap-field">${esc(h.field)}</div>
+                  <div class="heatmap-pct">${h.presentPct}%</div>
+                  <div style="font-size:11px;color:var(--text-secondary);">${esc(h.role)} &middot; ${h.distinctCount} distinct</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
         </div>
-      </div>
+      ` : ''}
 
       <div class="split-feed">
-        ${data.masterSummary ? `
+        ${catalogue && catalogue.rows.length ? `
           <div class="card">
             <div class="card-header">
-              <h2 class="card-title">Dataset Quality &amp; Field Intelligence (${data.masterSummary.totalAttributes} columns)</h2>
-              <span class="badge badge-teal">${data.masterSummary.completenessPct}% complete</span>
+              <h2 class="card-title">Interactive Dataset Catalogue (Top ${catalogue.rows.length})</h2>
+              <input class="form-control" id="ov-cat-search" type="search" placeholder="Filter catalogue..." style="width:180px;height:30px;font-size:12px;">
             </div>
             <div class="table-wrap">
               <table class="data-table">
-                <thead><tr><th>Column</th><th>Role</th><th>Distinct</th><th>Missing</th><th>Min / Max / Avg</th></tr></thead>
-                <tbody>
-                  ${data.masterSummary.attributes.map((a) => `
-                    <tr>
-                      <td><strong>${esc(a.name)}</strong><br><span style="font-size:11px;color:var(--text-muted);">${esc(a.dataType)}</span></td>
-                      <td><span class="badge badge-blue">${esc(a.role)}</span></td>
-                      <td>${a.distinctCount}</td>
-                      <td>${a.missingCount > 0 ? `<span style="color:var(--warning);font-weight:600;">${a.missingCount}</span>` : '0'}</td>
-                      <td style="font-size:12px;">${a.min !== null ? `${a.min} / ${a.max} / ${a.avg}` : '-'}</td>
-                    </tr>
-                  `).join('')}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        ` : (hasTrends ? `
-          <div class="card">
-            <div class="card-header"><h2 class="card-title">Recent Time Intervals</h2></div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Interval</th><th>Records</th><th>Output</th><th>Avg Cycle (s)</th><th>Downtime (s)</th></tr></thead>
-                <tbody>
-                  ${data.trends.slice(-8).reverse().map((t) => `
-                    <tr>
-                      <td>${esc(t.bucket)}</td>
-                      <td>${t.records}</td>
-                      <td>${t.output_qty ?? '-'}</td>
-                      <td>${t.avg_cycle !== null ? Number(t.avg_cycle).toFixed(1) : '-'}</td>
-                      <td>${t.downtime_sec ?? '-'}</td>
-                    </tr>
-                  `).join('')}
-                </tbody>
+                <thead><tr>${catalogue.columns.slice(0, 6).map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+                <tbody id="ov-cat-tbody"></tbody>
               </table>
             </div>
           </div>
         ` : `
           <div class="card">
-            <div class="card-header"><h2 class="card-title">Dataset Completeness</h2><span class="badge badge-muted">Summary</span></div>
-            <p class="stat-sub">${data.recordCount} validated record(s) ready for exploration in Data Explorer and KPI Management.</p>
+            <div class="card-header"><h2 class="card-title">Dataset Summary</h2></div>
+            <p class="stat-sub">${data.recordCount} validated record(s) in active workspace.</p>
           </div>
-        `)}
+        `}
 
         <div class="card">
           <div class="card-header"><h2 class="card-title">Data-Driven Insights &amp; Next Actions</h2></div>
@@ -1000,7 +989,7 @@
             ${!data.insights.length && !data.alerts.length ? '<p class="stat-sub">No anomalies or alerts recorded for this window.</p>' : ''}
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;">
-            ${allowed.includes('data-explorer') ? '<button class="btn btn-secondary btn-sm" data-ov-nav="data-explorer">Explore Records</button>' : ''}
+            ${allowed.includes('data-explorer') ? '<button class="btn btn-secondary btn-sm" data-ov-nav="data-explorer">Explore All Records</button>' : ''}
             ${allowed.includes('data-quality') ? '<button class="btn btn-secondary btn-sm" data-ov-nav="data-quality">Data Quality</button>' : ''}
             ${allowed.includes('kpi-management') ? '<button class="btn btn-primary btn-sm" data-ov-nav="kpi-management">Configure KPIs</button>' : ''}
             ${allowed.includes('dashboards') ? '<button class="btn btn-secondary btn-sm" data-ov-nav="dashboards">Custom Dashboards</button>' : ''}
@@ -1017,22 +1006,6 @@
       btn.addEventListener('click', () => navigate(btn.dataset.ovNav));
     });
 
-    if (data.secondaryNumericChart) {
-      makeChart('chart-overview-secnum', {
-        type: 'bar',
-        data: {
-          labels: data.secondaryNumericChart.items.map((x) => x.label),
-          datasets: [{
-            label: `Avg ${data.secondaryNumericChart.metric}`,
-            data: data.secondaryNumericChart.items.map((x) => Number(x.avg_val)),
-            backgroundColor: '#2563eb',
-            borderRadius: 5
-          }]
-        },
-        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
-      });
-    }
-
     document.getElementById('ov-class-select')?.addEventListener('change', async (e) => {
       try {
         await apiFetch('set_dataset_class', { method: 'POST', json: { datasetClass: e.target.value } });
@@ -1043,59 +1016,69 @@
       }
     });
 
-    if (data.trends.length) {
-      const datasets = [{
-        label: 'Output Qty',
-        data: data.trends.map((t) => Number(t.output_qty || 0)),
-        borderColor: '#0d9488',
-        backgroundColor: 'rgba(13,148,136,0.12)',
-        fill: true,
-        tension: 0.25
-      }];
-      if (data.availableFields.includes('good_qty')) {
-        datasets.push({
-          label: 'Good Qty',
-          data: data.trends.map((t) => Number(t.good_qty || 0)),
-          borderColor: '#2563eb',
-          backgroundColor: 'transparent',
-          tension: 0.25
-        });
-      }
-      makeChart('chart-overview-trend', {
-        type: 'line',
-        data: { labels: data.trends.map((t) => t.bucket), datasets },
-        options: { responsive: true, maintainAspectRatio: false }
-      });
-    }
+    const palette = ['#0d9488', '#2563eb', '#0284c7', '#16a34a', '#d97706', '#6366f1', '#ec4899', '#64748b'];
+    const vizInstances = {};
 
-    if (data.machines.length) {
-      makeChart('chart-overview-machines', {
-        type: 'bar',
-        data: {
-          labels: data.machines.slice(0, 10).map((m) => m.machine_id),
-          datasets: [{
-            label: 'Total Output',
-            data: data.machines.slice(0, 10).map((m) => Number(m.total_output || 0)),
-            backgroundColor: '#2563eb',
-            borderRadius: 5
-          }]
-        },
-        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+    const renderVizChart = (idx, overrideType) => {
+      const ch = chartsList[idx];
+      if (!ch) return;
+      const t = overrideType || ch.type;
+      if (vizInstances[idx]) {
+        try { vizInstances[idx].destroy(); } catch {}
+      }
+      const el = document.getElementById(`ov-viz-${idx}`);
+      if (!el || typeof window.Chart !== 'function') return;
+
+      const isCircular = t === 'doughnut' || t === 'pie';
+      const isHoriz = t === 'horizontal_bar';
+      const chartJsType = isHoriz ? 'bar' : (t === 'area' ? 'line' : t);
+
+      const ds = ch.datasets.map((d) => ({
+        ...d,
+        borderColor: isCircular ? '#ffffff' : '#0d9488',
+        backgroundColor: isCircular
+          ? palette
+          : (t === 'area' ? 'rgba(13,148,136,0.14)' : (t === 'scatter' ? '#2563eb' : palette.slice(0, Math.max(1, ch.labels.length)))),
+        fill: t === 'area',
+        tension: 0.25,
+        borderRadius: chartJsType === 'bar' ? 5 : 0
+      }));
+
+      vizInstances[idx] = new window.Chart(el.getContext('2d'), {
+        type: chartJsType,
+        data: { labels: ch.labels, datasets: ds },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          indexAxis: isHoriz ? 'y' : 'x',
+          plugins: {
+            legend: { display: isCircular, position: 'bottom' }
+          }
+        }
       });
-    } else if (data.universalBreakdown) {
-      makeChart('chart-overview-universal', {
-        type: 'bar',
-        data: {
-          labels: data.universalBreakdown.items.map((x) => x.label),
-          datasets: [{
-            label: `Records by ${data.universalBreakdown.field}`,
-            data: data.universalBreakdown.items.map((x) => Number(x.cnt)),
-            backgroundColor: '#0d9488',
-            borderRadius: 5
-          }]
-        },
-        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+      state.charts.push(vizInstances[idx]);
+    };
+
+    chartsList.forEach((_, idx) => renderVizChart(idx));
+
+    document.querySelectorAll('.viz-type-select').forEach((sel) => {
+      sel.addEventListener('change', (e) => {
+        renderVizChart(Number(e.target.dataset.vizIdx), e.target.value);
       });
+    });
+
+    if (catalogue && catalogue.rows.length) {
+      const cols = catalogue.columns.slice(0, 6);
+      const renderCatRows = () => {
+        const q = (document.getElementById('ov-cat-search')?.value || '').trim().toLowerCase();
+        const filtered = catalogue.rows.filter((r) => !q || cols.some((c) => String(r[c] ?? '').toLowerCase().includes(q)));
+        const tbody = document.getElementById('ov-cat-tbody');
+        tbody.innerHTML = filtered.length
+          ? filtered.map((r) => `<tr>${cols.map((c) => `<td>${esc(r[c] ?? '')}</td>`).join('')}</tr>`).join('')
+          : `<tr><td colspan="${cols.length}" style="text-align:center;color:var(--text-muted);">No matching catalogue rows.</td></tr>`;
+      };
+      document.getElementById('ov-cat-search')?.addEventListener('input', renderCatRows);
+      renderCatRows();
     }
   }
 

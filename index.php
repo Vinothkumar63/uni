@@ -1299,6 +1299,241 @@ final class UdvpIntelligence
 }
 
 // ============================================================================
+// 6B. INTELLIGENT VISUALIZATION PLANNER (DIVERSE & DATA-DRIVEN)
+// ============================================================================
+
+final class UdvpVisualizer
+{
+    public static function planVisualizations(PDO $pdo, int $wsId, array $intel, array $trends, array $machines, int $recordCount): array
+    {
+        if ($recordCount === 0 || empty($intel['fields'])) {
+            return ['charts' => [], 'heatmap' => null, 'catalogue' => null];
+        }
+
+        $charts = [];
+        $usedTypes = [];
+
+        if (count($trends) >= 2) {
+            $charts[] = [
+                'id' => 'viz_timeseries',
+                'title' => 'Time-Series Output Trend',
+                'type' => 'area',
+                'compatibleTypes' => ['area', 'line', 'bar'],
+                'measured' => 'Output Quantity',
+                'aggregation' => 'SUM',
+                'dimension' => 'Time Bucket',
+                'explanation' => 'Tracks production volume over chronological intervals.',
+                'labels' => array_column($trends, 'bucket'),
+                'datasets' => [[
+                    'label' => 'Output Qty',
+                    'data' => array_map(static fn($t) => (float)($t['output_qty'] ?? 0), $trends),
+                ]],
+            ];
+            $usedTypes['area'] = true;
+        }
+
+        if (count($machines) >= 2) {
+            $charts[] = [
+                'id' => 'viz_machines',
+                'title' => 'Machine Output Comparison',
+                'type' => 'horizontal_bar',
+                'compatibleTypes' => ['horizontal_bar', 'bar', 'doughnut'],
+                'measured' => 'Total Output',
+                'aggregation' => 'SUM',
+                'dimension' => 'machine_id',
+                'explanation' => 'Compares cumulative output across active machines.',
+                'labels' => array_map(static fn($m) => $m['machine_id'], array_slice($machines, 0, 10)),
+                'datasets' => [[
+                    'label' => 'Total Output',
+                    'data' => array_map(static fn($m) => (float)($m['total_output'] ?? 0), array_slice($machines, 0, 10)),
+                ]],
+            ];
+            $usedTypes['horizontal_bar'] = true;
+        }
+
+        $numericCols = [];
+        foreach ($intel['fields'] as $fi) {
+            $name = $fi['name'];
+            $role = $fi['role'];
+            $dtype = $fi['dataType'];
+            $distinct = (int)$fi['distinctCount'];
+
+            if (in_array($dtype, ['integer', 'decimal'], true) && $fi['min'] !== $fi['max']) {
+                $numericCols[] = $fi;
+            }
+            if ($role === 'Identifier' || $role === 'Description' || $distinct < 2) {
+                continue;
+            }
+
+            if ($distinct <= 10) {
+                $expr = self::jsonExpr($name);
+                $stmt = $pdo->prepare(
+                    "SELECT COALESCE(NULLIF({$expr}, ''), '(Missing)') AS label, COUNT(*) AS cnt
+                     FROM import_records
+                     WHERE workspace_id = ? AND is_valid = 1
+                     GROUP BY label
+                     ORDER BY cnt DESC LIMIT 10"
+                );
+                $stmt->execute([$wsId]);
+                $rows = $stmt->fetchAll();
+                $maxCnt = !empty($rows) ? max(array_map(static fn($r) => (int)$r['cnt'], $rows)) : 0;
+                if (count($rows) < 2 || $maxCnt <= 1) {
+                    continue;
+                }
+
+                $chosenType = (count($rows) <= 5 && ($usedTypes['doughnut_count'] ?? 0) < 2)
+                    ? 'doughnut'
+                    : 'horizontal_bar';
+                if ($chosenType === 'doughnut' && $role === 'Reference attribute' && in_array($dtype, ['integer', 'decimal'], true) && !isset($usedTypes['horizontal_bar'])) {
+                    $chosenType = 'horizontal_bar';
+                }
+
+                if ($chosenType === 'doughnut') {
+                    $usedTypes['doughnut_count'] = ($usedTypes['doughnut_count'] ?? 0) + 1;
+                } else {
+                    $usedTypes['horizontal_bar'] = true;
+                }
+
+                $charts[] = [
+                    'id' => 'viz_dist_' . preg_replace('/[^a-zA-Z0-9_]/', '_', $name),
+                    'title' => "{$name} Distribution",
+                    'type' => $chosenType,
+                    'compatibleTypes' => count($rows) <= 6 ? ['doughnut', 'pie', 'horizontal_bar', 'bar'] : ['horizontal_bar', 'bar', 'doughnut'],
+                    'measured' => 'Record Count',
+                    'aggregation' => 'COUNT(*)',
+                    'dimension' => $name,
+                    'explanation' => sprintf('Shows how %d records are distributed across %d %s values.', $recordCount, count($rows), $name),
+                    'labels' => array_column($rows, 'label'),
+                    'datasets' => [[
+                        'label' => 'Records',
+                        'data' => array_map(static fn($r) => (int)$r['cnt'], $rows),
+                    ]],
+                ];
+                if (count($charts) >= 4) {
+                    break;
+                }
+            } elseif (in_array($dtype, ['integer', 'decimal'], true) && count($charts) < 4) {
+                $expr = self::jsonExpr($name);
+                $vStmt = $pdo->prepare(
+                    "SELECT CAST(NULLIF({$expr}, '') AS DECIMAL(18,4)) AS v
+                     FROM import_records
+                     WHERE workspace_id = ? AND is_valid = 1 AND {$expr} REGEXP '^-?[0-9]+(\\.[0-9]+)?$'
+                     LIMIT 500"
+                );
+                $vStmt->execute([$wsId]);
+                $vals = array_map('floatval', array_column($vStmt->fetchAll(), 'v'));
+                if (count($vals) >= 5) {
+                    $min = min($vals);
+                    $max = max($vals);
+                    if ($max > $min) {
+                        $bins = 5;
+                        $step = ($max - $min) / $bins;
+                        $counts = array_fill(0, $bins, 0);
+                        $labels = [];
+                        for ($b = 0; $b < $bins; $b++) {
+                            $lo = round($min + $b * $step, 1);
+                            $hi = round($min + ($b + 1) * $step, 1);
+                            $labels[] = "{$lo}–{$hi}";
+                        }
+                        foreach ($vals as $v) {
+                            $idx = min($bins - 1, (int)floor(($v - $min) / $step));
+                            $counts[$idx]++;
+                        }
+                        $charts[] = [
+                            'id' => 'viz_hist_' . preg_replace('/[^a-zA-Z0-9_]/', '_', $name),
+                            'title' => "{$name} Histogram",
+                            'type' => 'bar',
+                            'compatibleTypes' => ['bar', 'line'],
+                            'measured' => 'Frequency',
+                            'aggregation' => 'BIN_COUNT',
+                            'dimension' => $name,
+                            'explanation' => sprintf('Binned frequency distribution of %s across %d intervals.', $name, $bins),
+                            'labels' => $labels,
+                            'datasets' => [[
+                                'label' => 'Frequency',
+                                'data' => $counts,
+                            ]],
+                        ];
+                    }
+                }
+            }
+        }
+
+        if (count($numericCols) >= 2 && count($charts) < 4) {
+            $xCol = $numericCols[0]['name'];
+            $yCol = $numericCols[1]['name'];
+            $xExpr = self::jsonExpr($xCol);
+            $yExpr = self::jsonExpr($yCol);
+            $sStmt = $pdo->prepare(
+                "SELECT CAST({$xExpr} AS DECIMAL(18,4)) AS x, CAST({$yExpr} AS DECIMAL(18,4)) AS y
+                 FROM import_records
+                 WHERE workspace_id = ? AND is_valid = 1
+                   AND {$xExpr} REGEXP '^-?[0-9]+(\\.[0-9]+)?$'
+                   AND {$yExpr} REGEXP '^-?[0-9]+(\\.[0-9]+)?$'
+                 LIMIT 200"
+            );
+            $sStmt->execute([$wsId]);
+            $pts = $sStmt->fetchAll();
+            if (count($pts) >= 4) {
+                $charts[] = [
+                    'id' => 'viz_scatter',
+                    'title' => "{$xCol} vs {$yCol}",
+                    'type' => 'scatter',
+                    'compatibleTypes' => ['scatter'],
+                    'measured' => "{$yCol} vs {$xCol}",
+                    'aggregation' => 'RAW_PAIRS',
+                    'dimension' => "{$xCol} × {$yCol}",
+                    'explanation' => sprintf('Relationship between %s and %s across %d records.', $xCol, $yCol, count($pts)),
+                    'labels' => [],
+                    'datasets' => [[
+                        'label' => "{$xCol} vs {$yCol}",
+                        'data' => array_map(static fn($p) => ['x' => (float)$p['x'], 'y' => (float)$p['y']], $pts),
+                    ]],
+                ];
+            }
+        }
+
+        $heatmap = array_map(static function (array $fi): array {
+            $sample = max(1, (int)$fi['sampleCount']);
+            $present = $sample - (int)$fi['missingCount'];
+            $pct = round(($present / $sample) * 100, 1);
+            return [
+                'field' => $fi['name'],
+                'role' => $fi['role'],
+                'presentPct' => $pct,
+                'missingCount' => (int)$fi['missingCount'],
+                'distinctCount' => (int)$fi['distinctCount'],
+            ];
+        }, $intel['fields']);
+
+        $catRows = [];
+        $cStmt = $pdo->prepare("SELECT raw_json FROM import_records WHERE workspace_id = ? AND is_valid = 1 ORDER BY id ASC LIMIT 25");
+        $cStmt->execute([$wsId]);
+        while ($r = $cStmt->fetch()) {
+            $dec = json_decode((string)$r['raw_json'], true);
+            if (is_array($dec)) {
+                $catRows[] = $dec;
+            }
+        }
+
+        return [
+            'charts' => $charts,
+            'heatmap' => $heatmap,
+            'catalogue' => [
+                'columns' => array_column($intel['fields'], 'name'),
+                'rows' => $catRows,
+            ],
+        ];
+    }
+
+    private static function jsonExpr(string $fieldName): string
+    {
+        $safeKey = str_replace(['\\', '"', '$', "'"], ['', '', '', ''], $fieldName);
+        return "JSON_UNQUOTE(JSON_EXTRACT(raw_json, '$.\"{$safeKey}\"'))";
+    }
+}
+
+// ============================================================================
 // 7. ANALYTICS, DATA QUALITY, KPI DISCOVERY & DASHBOARD ENGINE (M3-M7 + M9)
 // ============================================================================
 
@@ -1943,6 +2178,8 @@ final class UdvpAnalytics
             }
         }
 
+        $vizPlan = UdvpVisualizer::planVisualizations($pdo, $wsId, $intel, $trends, $machines, (int)($agg['record_count'] ?? 0));
+
         return [
             'recordCount' => (int)($agg['record_count'] ?? 0),
             'machineCount' => count($machines),
@@ -1957,6 +2194,7 @@ final class UdvpAnalytics
             'secondaryNumericChart' => $secondaryNumericChart ?? null,
             'intelligence' => $intel,
             'masterSummary' => $masterSummary,
+            'visualizations' => $vizPlan,
         ];
     }
 }
