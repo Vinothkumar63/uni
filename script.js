@@ -838,6 +838,15 @@
     const hasTrends = data.trends.length > 0;
     const hasMachines = data.machines.length > 0;
     const hasUniversal = !!data.universalBreakdown;
+    const hasSecNum = !!data.secondaryNumericChart;
+    const allowed = state.bootstrap.allowedSections || [];
+
+    const primaryTitle = hasTrends
+      ? 'Time-Series Trend'
+      : (hasUniversal ? `Category Distribution — ${esc(data.universalBreakdown.field)}` : 'Primary Trend Analysis');
+    const secondaryTitle = hasMachines
+      ? 'Machine Output Comparison'
+      : (hasSecNum ? esc(data.secondaryNumericChart.title) : 'Dataset Structure & Readiness');
 
     bodyEl.innerHTML = `
       <div class="intel-banner">
@@ -858,9 +867,11 @@
           <select class="form-select" id="ov-class-select" style="width:auto;height:32px;font-size:12px;">
             <option value="auto" ${!dsClass.isOverridden ? 'selected' : ''}>Auto-detect</option>
             <option value="master_reference" ${dsClass.isOverridden && dsClass.type === 'master_reference' ? 'selected' : ''}>Master / Reference Data</option>
-            <option value="production_transaction" ${dsClass.isOverridden && dsClass.type === 'production_transaction' ? 'selected' : ''}>Production / Transaction Data</option>
+            <option value="production_transaction" ${dsClass.isOverridden && dsClass.type === 'production_transaction' ? 'selected' : ''}>Production / Manufacturing Data</option>
             <option value="machine_telemetry" ${dsClass.isOverridden && dsClass.type === 'machine_telemetry' ? 'selected' : ''}>Machine Telemetry Data</option>
-            <option value="quality_inspection" ${dsClass.isOverridden && dsClass.type === 'quality_inspection' ? 'selected' : ''}>Quality / Inspection Data</option>
+            <option value="quality_inspection" ${dsClass.isOverridden && dsClass.type === 'quality_inspection' ? 'selected' : ''}>Quality &amp; Inspection Data</option>
+            <option value="financial_transactional" ${dsClass.isOverridden && dsClass.type === 'financial_transactional' ? 'selected' : ''}>Financial &amp; Transactional Data</option>
+            <option value="general_tabular" ${dsClass.isOverridden && dsClass.type === 'general_tabular' ? 'selected' : ''}>General Tabular Dataset</option>
             <option value="mixed" ${dsClass.isOverridden && dsClass.type === 'mixed' ? 'selected' : ''}>Mixed Dataset</option>
           </select>
         </div>
@@ -877,7 +888,7 @@
           <div class="card kpi-card">
             <div class="stat-label">Validated Records</div>
             <div class="stat-value">${data.recordCount}</div>
-            <div class="stat-sub">Map numeric fields in Data Management to calculate KPIs</div>
+            <div class="stat-sub">Configure KPIs in KPI Management or map columns in Data Management</div>
           </div>
         `}
       </div>
@@ -885,8 +896,8 @@
       <div class="command-grid">
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">${hasTrends ? 'Production & Quality Trend' : (hasUniversal ? `Category Distribution — ${esc(data.universalBreakdown.field)}` : 'Time-Series Production Trend')}</h2>
-            <span class="badge badge-teal">${hasTrends ? `${data.trends.length} intervals` : (hasUniversal ? `${data.universalBreakdown.groupsCount} categories` : 'No timestamps')}</span>
+            <h2 class="card-title">${primaryTitle}</h2>
+            <span class="badge badge-teal">${hasTrends ? `${data.trends.length} intervals` : (hasUniversal ? `${data.universalBreakdown.groupsCount} categories` : 'Not applicable')}</span>
           </div>
           ${hasTrends
             ? `<div class="chart-box"><canvas id="chart-overview-trend"></canvas></div>
@@ -894,30 +905,29 @@
             : (hasUniversal
                 ? `<div class="chart-box"><canvas id="chart-overview-universal"></canvas></div>
                    <div class="chart-meta"><span>Measured: ${esc(data.universalBreakdown.measured)}</span><span>Aggregation: ${esc(data.universalBreakdown.aggregation)}</span><span>Dimension: ${esc(data.universalBreakdown.dimension)}</span><span>Groups: ${data.universalBreakdown.groupsCount} (${data.universalBreakdown.recordsCount} rows)</span><span class="badge badge-success">Meaningful</span></div>`
-                : `<div class="compact-notice"><span>Timestamp column (<code>recorded_at</code>) is not present in this ${esc(dsClass.label)}.</span>${mapActionBtn}</div>`)}
+                : `<div class="compact-notice"><span>No timestamp or low-cardinality category column detected for a frequency chart. Inspect the attribute table below instead.</span>${mapActionBtn}</div>`)}
         </div>
 
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">${hasMachines ? 'Machine Output Comparison' : 'Dataset Completeness & Readiness'}</h2>
-            <span class="badge badge-blue">${hasMachines ? `${data.machineCount} machines` : `${data.recordCount} rows`}</span>
+            <h2 class="card-title">${secondaryTitle}</h2>
+            <span class="badge badge-blue">${hasMachines ? `${data.machineCount} machines` : (hasSecNum ? `${data.secondaryNumericChart.items.length} groups` : `${data.recordCount} rows`)}</span>
           </div>
           ${hasMachines
             ? `<div class="chart-box"><canvas id="chart-overview-machines"></canvas></div>
                <div class="chart-meta"><span>Measured: Total Output</span><span>Aggregation: SUM</span><span>Dimension: machine_id</span><span>Machines: ${data.machineCount}</span></div>`
-            : `
-              <div class="insight-list">
-                <div class="insight-item">
-                  <div class="insight-title">Machine Telemetry &amp; Identifiers</div>
-                  <div class="insight-detail">No <code>machine_id</code> or sensor columns mapped. ${canUpload ? 'Map columns in Data Management if this file contains asset data.' : ''}</div>
-                </div>
-                <div class="insight-item">
-                  <div class="insight-title">Operational Alerts (${data.alerts.length})</div>
-                  <div class="insight-detail">${data.alerts.length ? esc(data.alerts[0].title + ': ' + data.alerts[0].message) : 'No active alerts in workspace.'}</div>
-                </div>
-                ${mapActionBtn ? `<div style="margin-top:4px;">${mapActionBtn}</div>` : ''}
-              </div>
-            `}
+            : (hasSecNum
+                ? `<div class="chart-box"><canvas id="chart-overview-secnum"></canvas></div>
+                   <div class="chart-meta"><span>Measured: ${esc(data.secondaryNumericChart.metric)}</span><span>Aggregation: ${esc(data.secondaryNumericChart.aggregation)}</span><span>Dimension: ${esc(data.secondaryNumericChart.dimension)}</span><span class="badge badge-success">Meaningful</span></div>`
+                : `
+                  <div class="insight-list">
+                    <div class="insight-item">
+                      <div class="insight-title">Dataset Coverage</div>
+                      <div class="insight-detail">${data.universalFields?.length || 0} columns detected across ${data.recordCount} validated records.</div>
+                    </div>
+                    ${mapActionBtn ? `<div>${mapActionBtn}</div>` : ''}
+                  </div>
+                `)}
         </div>
       </div>
 
@@ -925,7 +935,7 @@
         ${data.masterSummary ? `
           <div class="card">
             <div class="card-header">
-              <h2 class="card-title">Field Intelligence (${data.masterSummary.totalAttributes} columns)</h2>
+              <h2 class="card-title">Dataset Quality &amp; Field Intelligence (${data.masterSummary.totalAttributes} columns)</h2>
               <span class="badge badge-teal">${data.masterSummary.completenessPct}% complete</span>
             </div>
             <div class="table-wrap">
@@ -947,7 +957,7 @@
           </div>
         ` : (hasTrends ? `
           <div class="card">
-            <div class="card-header"><h2 class="card-title">Recent Production Intervals</h2></div>
+            <div class="card-header"><h2 class="card-title">Recent Time Intervals</h2></div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead><tr><th>Interval</th><th>Records</th><th>Output</th><th>Avg Cycle (s)</th><th>Downtime (s)</th></tr></thead>
@@ -967,27 +977,33 @@
           </div>
         ` : `
           <div class="card">
-            <div class="card-header"><h2 class="card-title">Machine Health &amp; Telemetry</h2><span class="badge badge-muted">Sensor Check</span></div>
-            <p class="stat-sub">Vibration, temperature, and maintenance telemetry are not present in the mapped dataset.</p>
+            <div class="card-header"><h2 class="card-title">Dataset Completeness</h2><span class="badge badge-muted">Summary</span></div>
+            <p class="stat-sub">${data.recordCount} validated record(s) ready for exploration in Data Explorer and KPI Management.</p>
           </div>
         `)}
 
         <div class="card">
-          <div class="card-header"><h2 class="card-title">Data-Driven Insights &amp; Alerts</h2></div>
-          <div class="insight-list">
+          <div class="card-header"><h2 class="card-title">Data-Driven Insights &amp; Next Actions</h2></div>
+          <div class="insight-list" style="margin-bottom:14px;">
             ${data.insights.map((ins) => `
               <div class="insight-item ${ins.type === 'warning' ? 'warning' : ''}">
                 <div class="insight-title">${esc(ins.title)}</div>
                 <div class="insight-detail">${esc(ins.detail)}</div>
               </div>
             `).join('')}
-            ${data.alerts.slice(0, 3).map((a) => `
+            ${data.alerts.slice(0, 2).map((a) => `
               <div class="insight-item">
                 <div class="insight-title">${esc(a.title)}</div>
                 <div class="insight-detail">${esc(a.message)}</div>
               </div>
             `).join('')}
-            ${!data.insights.length && !data.alerts.length ? '<p class="stat-sub">No insights or alerts recorded for this window.</p>' : ''}
+            ${!data.insights.length && !data.alerts.length ? '<p class="stat-sub">No anomalies or alerts recorded for this window.</p>' : ''}
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            ${allowed.includes('data-explorer') ? '<button class="btn btn-secondary btn-sm" data-ov-nav="data-explorer">Explore Records</button>' : ''}
+            ${allowed.includes('data-quality') ? '<button class="btn btn-secondary btn-sm" data-ov-nav="data-quality">Data Quality</button>' : ''}
+            ${allowed.includes('kpi-management') ? '<button class="btn btn-primary btn-sm" data-ov-nav="kpi-management">Configure KPIs</button>' : ''}
+            ${allowed.includes('dashboards') ? '<button class="btn btn-secondary btn-sm" data-ov-nav="dashboards">Custom Dashboards</button>' : ''}
           </div>
         </div>
       </div>
@@ -996,6 +1012,26 @@
     bodyEl.querySelectorAll('.btn-ov-map').forEach((btn) => {
       btn.addEventListener('click', () => navigate('data-management'));
     });
+
+    bodyEl.querySelectorAll('[data-ov-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => navigate(btn.dataset.ovNav));
+    });
+
+    if (data.secondaryNumericChart) {
+      makeChart('chart-overview-secnum', {
+        type: 'bar',
+        data: {
+          labels: data.secondaryNumericChart.items.map((x) => x.label),
+          datasets: [{
+            label: `Avg ${data.secondaryNumericChart.metric}`,
+            data: data.secondaryNumericChart.items.map((x) => Number(x.avg_val)),
+            backgroundColor: '#2563eb',
+            borderRadius: 5
+          }]
+        },
+        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+      });
+    }
 
     document.getElementById('ov-class-select')?.addEventListener('change', async (e) => {
       try {

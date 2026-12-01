@@ -1131,7 +1131,7 @@ final class UdvpIntelligence
         $overrideStmt = $pdo->prepare("SELECT setting_value FROM system_settings WHERE setting_key = ? LIMIT 1");
         $overrideStmt->execute(["ws_{$wsId}_dataset_class"]);
         $override = $overrideStmt->fetchColumn();
-        $validClasses = ['master_reference', 'production_transaction', 'machine_telemetry', 'quality_inspection', 'mixed', 'unknown'];
+        $validClasses = ['master_reference', 'production_transaction', 'machine_telemetry', 'quality_inspection', 'financial_transactional', 'general_tabular', 'mixed', 'unknown'];
         if ($override !== false && in_array($override, $validClasses, true)) {
             $autoClass['type'] = $override;
             $autoClass['label'] = self::classLabel($override);
@@ -1152,10 +1152,12 @@ final class UdvpIntelligence
     {
         return match ($type) {
             'master_reference' => 'Master / Reference Data',
-            'production_transaction' => 'Production / Transaction Data',
+            'production_transaction' => 'Production / Manufacturing Data',
             'machine_telemetry' => 'Machine Telemetry Data',
-            'quality_inspection' => 'Quality / Inspection Data',
-            'mixed' => 'Mixed Industrial Dataset',
+            'quality_inspection' => 'Quality & Inspection Data',
+            'financial_transactional' => 'Financial & Transactional Data',
+            'general_tabular' => 'General Tabular Dataset',
+            'mixed' => 'Mixed Dataset',
             default => 'Unknown Dataset',
         };
     }
@@ -1255,16 +1257,27 @@ final class UdvpIntelligence
         }
 
         $roles = array_column($fieldIntel, 'role');
+        $namesLower = array_map(static fn($f) => strtolower($f['name']), $fieldIntel);
         $hasTime = in_array('Timestamp', $roles, true) || in_array('recorded_at', $canonAvail, true);
         $hasQty = in_array('Quantity', $roles, true) || in_array('output_qty', $canonAvail, true);
         $hasQuality = in_array('good_qty', $canonAvail, true) || in_array('reject_qty', $canonAvail, true);
         $hasSensor = in_array('Measurement', $roles, true);
         $hasId = in_array('Identifier', $roles, true);
         $hasRef = in_array('Reference attribute', $roles, true) || in_array('Description', $roles, true);
+        $hasFinancial = false;
+        foreach ($namesLower as $nl) {
+            if (preg_match('/(amount|price|cost|revenue|total_val|invoice|payment|budget|profit|sales|currency)/', $nl)) {
+                $hasFinancial = true;
+                break;
+            }
+        }
 
-        $signals = (int)$hasQty + (int)$hasSensor + (int)$hasQuality;
+        $signals = (int)$hasQty + (int)$hasSensor + (int)$hasQuality + (int)$hasFinancial;
         if ($hasTime && $signals >= 2) {
-            return ['type' => 'mixed', 'label' => self::classLabel('mixed'), 'confidence' => 86, 'reasons' => ['Contains timestamps alongside multiple operational/sensor/quality signals.']];
+            return ['type' => 'mixed', 'label' => self::classLabel('mixed'), 'confidence' => 86, 'reasons' => ['Contains timestamps alongside multiple operational, sensor, quality, or financial signals.']];
+        }
+        if ($hasFinancial) {
+            return ['type' => 'financial_transactional', 'label' => self::classLabel('financial_transactional'), 'confidence' => 89, 'reasons' => ['Contains financial/transactional amount, price, or revenue columns.']];
         }
         if ($hasTime && $hasSensor) {
             return ['type' => 'machine_telemetry', 'label' => self::classLabel('machine_telemetry'), 'confidence' => 90, 'reasons' => ['Contains timestamps and physical sensor measurement columns.']];
@@ -1277,6 +1290,9 @@ final class UdvpIntelligence
         }
         if (!$hasTime && ($hasId || $hasRef)) {
             return ['type' => 'master_reference', 'label' => self::classLabel('master_reference'), 'confidence' => 91, 'reasons' => ['Contains unique identifiers and reference/specification attributes without time-series timestamps or production output.']];
+        }
+        if ($total > 0) {
+            return ['type' => 'general_tabular', 'label' => self::classLabel('general_tabular'), 'confidence' => 75, 'reasons' => ['Structured tabular dataset without specialized industrial or financial column mappings.']];
         }
         return ['type' => 'unknown', 'label' => self::classLabel('unknown'), 'confidence' => 50, 'reasons' => ['Insufficient domain signals; you can override the classification below.']];
     }
@@ -1838,8 +1854,13 @@ final class UdvpAnalytics
             }
 
             // Chart Intelligence: only pick a Category column with meaningful grouping (never Identifier with 1 per bar)
+            $catColFound = null;
+            $numColFound = null;
             foreach ($intel['fields'] as $fi) {
-                if ($fi['role'] !== 'Category') {
+                if ($numColFound === null && in_array($fi['dataType'], ['integer', 'decimal'], true) && $fi['min'] !== $fi['max']) {
+                    $numColFound = $fi;
+                }
+                if ($catColFound !== null || $fi['role'] !== 'Category') {
                     continue;
                 }
                 $expr = self::jsonExtractExpr($fi['name']);
@@ -1854,6 +1875,7 @@ final class UdvpAnalytics
                 $bRows = $bStmt->fetchAll();
                 $maxCnt = !empty($bRows) ? max(array_map(static fn($r) => (int)$r['cnt'], $bRows)) : 0;
                 if (count($bRows) >= 2 && $maxCnt > 1) {
+                    $catColFound = $fi['name'];
                     $universalBreakdown = [
                         'field' => $fi['name'],
                         'items' => $bRows,
@@ -1865,7 +1887,58 @@ final class UdvpAnalytics
                         'isMeaningful' => true,
                         'note' => "Statistically meaningful: {$fi['name']} groups {$agg['record_count']} records into " . count($bRows) . " categories.",
                     ];
-                    break;
+                }
+            }
+
+            // Secondary adaptive chart: Numeric metric aggregated by Category when both exist
+            $secondaryNumericChart = null;
+            if ($catColFound !== null && $numColFound !== null) {
+                $cExpr = self::jsonExtractExpr($catColFound);
+                $nExpr = self::jsonExtractExpr($numColFound['name']);
+                $sStmt = $pdo->prepare(
+                    "SELECT COALESCE(NULLIF({$cExpr}, ''), '(Missing)') AS label,
+                            ROUND(AVG(CAST(NULLIF({$nExpr}, '') AS DECIMAL(18,4))), 2) AS avg_val,
+                            COUNT(*) AS cnt
+                     FROM import_records
+                     WHERE workspace_id = ? AND is_valid = 1 AND {$nExpr} REGEXP '^-?[0-9]+(\\.[0-9]+)?$'
+                     GROUP BY label
+                     ORDER BY avg_val DESC LIMIT 12"
+                );
+                $sStmt->execute([$wsId]);
+                $sRows = $sStmt->fetchAll();
+                if (count($sRows) >= 2) {
+                    $secondaryNumericChart = [
+                        'title' => "Average {$numColFound['name']} by {$catColFound}",
+                        'metric' => $numColFound['name'],
+                        'dimension' => $catColFound,
+                        'aggregation' => 'AVG',
+                        'items' => $sRows,
+                    ];
+                }
+            }
+
+            // Context-specific insights for non-production datasets
+            if ($dsClass === 'master_reference' && $masterSummary !== null) {
+                $mostMissing = null;
+                foreach ($intel['fields'] as $fi) {
+                    if ($fi['missingCount'] > 0 && ($mostMissing === null || $fi['missingCount'] > $mostMissing['missingCount'])) {
+                        $mostMissing = $fi;
+                    }
+                }
+                if ($mostMissing !== null) {
+                    $insights[] = [
+                        'type' => 'warning',
+                        'title' => "Missing Values in '{$mostMissing['name']}'",
+                        'detail' => "{$mostMissing['missingCount']} of {$mostMissing['sampleCount']} sampled records are missing '{$mostMissing['name']}'.",
+                    ];
+                }
+                if ($universalBreakdown !== null) {
+                    $topCat = $universalBreakdown['items'][0];
+                    $insights[] = [
+                        'type' => 'info',
+                        'title' => "Dominant {$universalBreakdown['field']} Group",
+                        'detail' => "'{$topCat['label']}' accounts for {$topCat['cnt']} of {$universalBreakdown['recordsCount']} records.",
+                    ];
                 }
             }
         }
@@ -1881,6 +1954,7 @@ final class UdvpAnalytics
             'availableFields' => $avail,
             'universalFields' => $universalFields,
             'universalBreakdown' => $universalBreakdown,
+            'secondaryNumericChart' => $secondaryNumericChart ?? null,
             'intelligence' => $intel,
             'masterSummary' => $masterSummary,
         ];
@@ -3148,7 +3222,7 @@ final class UdvpApi
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $body = self::readJsonBody();
         $classType = trim((string)($body['datasetClass'] ?? ''));
-        $valid = ['auto', 'master_reference', 'production_transaction', 'machine_telemetry', 'quality_inspection', 'mixed', 'unknown'];
+        $valid = ['auto', 'master_reference', 'production_transaction', 'machine_telemetry', 'quality_inspection', 'financial_transactional', 'general_tabular', 'mixed', 'unknown'];
         if (!in_array($classType, $valid, true)) {
             self::json(false, null, 'Invalid dataset classification.', 422);
         }
