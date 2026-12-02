@@ -662,7 +662,11 @@
                     <td>${item.row_count} (${item.valid_count} / ${item.error_count})</td>
                     <td>${esc(item.uploaded_by_name || 'system')}</td>
                     <td style="font-size:11px;color:var(--text-muted);">${esc(item.created_at)}</td>
-                    <td><button class="btn btn-secondary btn-sm btn-source-details" data-id="${item.id}">Details</button></td>
+                    <td style="white-space:nowrap;">
+                      <button class="btn btn-secondary btn-sm btn-source-details" data-id="${item.id}">Details</button>
+                      <button class="btn btn-secondary btn-sm btn-source-remap" data-id="${item.id}">Re-map</button>
+                      <button class="btn btn-secondary btn-sm btn-source-delete" data-id="${item.id}" data-name="${esc(item.original_filename)}">Delete</button>
+                    </td>
                   </tr>
                 `).join('')}
               </tbody>
@@ -748,6 +752,40 @@
 
     document.querySelectorAll('.btn-source-details').forEach((btn) => {
       btn.addEventListener('click', () => openSourceDetailsModal(Number(btn.dataset.id)));
+    });
+
+    document.querySelectorAll('.btn-source-remap').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          const data = await apiFetch('load_source_for_remap', { params: { id: Number(btn.dataset.id) } });
+          state.uploadSession = data;
+          state.processResult = null;
+          toast(`Loaded ${data.fileName} for field re-mapping.`, 'info');
+          renderDataManagementSection();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    });
+
+    document.querySelectorAll('.btn-source-delete').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const fname = btn.dataset.name || 'this source';
+        if (!window.confirm(`Delete "${fname}" and all its imported records from this workspace?`)) {
+          return;
+        }
+        try {
+          await apiFetch('delete_source', { method: 'POST', json: { sourceId: Number(btn.dataset.id) } });
+          if (state.uploadSession?.sourceId === Number(btn.dataset.id)) {
+            state.uploadSession = null;
+            state.processResult = null;
+          }
+          toast(`Deleted ${fname}.`, 'info');
+          renderDataManagementSection();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
     });
   }
 

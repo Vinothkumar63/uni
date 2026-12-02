@@ -1756,8 +1756,7 @@ final class UdvpAnalytics
                 'reliability', 'machines' => 'Machine Health & Reliability',
                 default => 'Operational KPIs',
             };
-            $items[] = [
-                ...$kpi,
+            $items[] = array_merge($kpi, [
                 'group' => $group,
                 'businessMeaning' => $kpi['description'],
                 'whyUseful' => "Supports {$kpi['category']} decisions using verified {$kpi['unit']} metrics.",
@@ -1765,7 +1764,7 @@ final class UdvpAnalytics
                 'missing' => $missing,
                 'classification' => $status,
                 'isEnabled' => $enabledMap[$kpi['key']] ?? false,
-            ];
+            ]);
         }
 
         $intel = UdvpIntelligence::analyzeWorkspace($pdo, $wsId);
@@ -2228,7 +2227,7 @@ final class UdvpAnalytics
 
 final class UdvpApi
 {
-    public static function json(bool $ok, mixed $data = null, ?string $error = null, int $status = 200): never
+    public static function json(bool $ok, mixed $data = null, ?string $error = null, int $status = 200): void
     {
         http_response_code($status);
         UdvpSecurity::sendSecurityHeaders(true);
@@ -2250,7 +2249,7 @@ final class UdvpApi
         return is_array($decoded) ? $decoded : [];
     }
 
-    public static function dispatch(PDO $pdo, string $action): never
+    public static function dispatch(PDO $pdo, string $action): void
     {
         $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
         if ($method === 'POST' && !UdvpSecurity::verifyCsrf()) {
@@ -2323,6 +2322,18 @@ final class UdvpApi
                 self::requireMethod('GET');
                 $user = self::requireRole($pdo, ['admin', 'analyst', 'operator']);
                 self::handleSourceDetails($pdo);
+                break;
+
+            case 'load_source_for_remap':
+                self::requireMethod('GET');
+                $user = self::requireRole($pdo, ['admin', 'analyst', 'operator']);
+                self::handleLoadSourceForRemap($pdo);
+                break;
+
+            case 'delete_source':
+                self::requireMethod('POST');
+                $user = self::requireRole($pdo, ['admin', 'analyst']);
+                self::handleDeleteSource($pdo, $user);
                 break;
 
             case 'dashboard_analytics':
@@ -2522,12 +2533,12 @@ final class UdvpApi
         ];
     }
 
-    private static function handleBootstrap(PDO $pdo): never
+    private static function handleBootstrap(PDO $pdo): void
     {
         self::json(true, self::buildBootstrapPayload($pdo));
     }
 
-    private static function handleSetupAdmin(PDO $pdo): never
+    private static function handleSetupAdmin(PDO $pdo): void
     {
         if (!UdvpSecurity::needsFirstRunSetup($pdo)) {
             self::json(false, null, 'Initial administrator setup has already been completed.', 409);
@@ -2574,7 +2585,7 @@ final class UdvpApi
         self::json(true, self::buildBootstrapPayload($pdo));
     }
 
-    private static function handleLogin(PDO $pdo): never
+    private static function handleLogin(PDO $pdo): void
     {
         if (UdvpSecurity::needsFirstRunSetup($pdo)) {
             self::json(false, null, 'Please complete first-run administrator setup first.', 400);
@@ -2634,7 +2645,7 @@ final class UdvpApi
         self::json(true, self::buildBootstrapPayload($pdo));
     }
 
-    private static function handleLogout(PDO $pdo): never
+    private static function handleLogout(PDO $pdo): void
     {
         $user = UdvpSecurity::currentUser($pdo);
         if ($user) {
@@ -2651,7 +2662,7 @@ final class UdvpApi
         self::json(true, ['csrfToken' => $_SESSION['csrf_token']]);
     }
 
-    private static function handleSwitchWorkspace(PDO $pdo, array $user): never
+    private static function handleSwitchWorkspace(PDO $pdo, array $user): void
     {
         $body = self::readJsonBody();
         $wsId = (int)($body['workspaceId'] ?? 0);
@@ -2666,7 +2677,7 @@ final class UdvpApi
         self::json(true, ['activeWorkspaceId' => (int)$ws['id'], 'workspace' => $ws]);
     }
 
-    private static function handleNotifications(PDO $pdo, array $user): never
+    private static function handleNotifications(PDO $pdo, array $user): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $stmt = $pdo->prepare(
@@ -2679,7 +2690,7 @@ final class UdvpApi
         self::json(true, ['items' => $stmt->fetchAll()]);
     }
 
-    private static function handleMarkNotificationsRead(PDO $pdo, array $user): never
+    private static function handleMarkNotificationsRead(PDO $pdo, array $user): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $stmt = $pdo->prepare(
@@ -2690,7 +2701,7 @@ final class UdvpApi
         self::json(true, ['unreadNotifications' => 0]);
     }
 
-    private static function handleSectionStatus(PDO $pdo, array $user): never
+    private static function handleSectionStatus(PDO $pdo, array $user): void
     {
         $section = (string)($_GET['section'] ?? 'overview');
         if (!UdvpSecurity::canAccessSection($user['role'], $section)) {
@@ -2735,7 +2746,7 @@ final class UdvpApi
         ]);
     }
 
-    private static function handleUploadSource(PDO $pdo, array $user): never
+    private static function handleUploadSource(PDO $pdo, array $user): void
     {
         if (empty($_FILES['file'])) {
             self::json(false, null, 'No file received.', 422);
@@ -2809,7 +2820,7 @@ final class UdvpApi
         }
     }
 
-    private static function handleProcessSource(PDO $pdo, array $user): never
+    private static function handleProcessSource(PDO $pdo, array $user): void
     {
         $body = self::readJsonBody();
         $sourceId = (int)($body['sourceId'] ?? 0);
@@ -2837,7 +2848,7 @@ final class UdvpApi
         }
     }
 
-    private static function handleListSources(PDO $pdo): never
+    private static function handleListSources(PDO $pdo): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $page = max(1, (int)($_GET['page'] ?? 1));
@@ -2868,7 +2879,7 @@ final class UdvpApi
         ]);
     }
 
-    private static function handleSourceDetails(PDO $pdo): never
+    private static function handleSourceDetails(PDO $pdo): void
     {
         $sourceId = (int)($_GET['id'] ?? 0);
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
@@ -2894,14 +2905,67 @@ final class UdvpApi
         ]);
     }
 
-    private static function handleDashboardAnalytics(PDO $pdo): never
+    private static function handleLoadSourceForRemap(PDO $pdo): void
+    {
+        $sourceId = (int)($_GET['id'] ?? 0);
+        $wsId = (int)($_SESSION['workspace_id'] ?? 1);
+        $stmt = $pdo->prepare("SELECT * FROM data_sources WHERE id = ? AND workspace_id = ? LIMIT 1");
+        $stmt->execute([$sourceId, $wsId]);
+        $source = $stmt->fetch();
+        if (!$source || !is_file((string)$source['stored_path'])) {
+            self::json(false, null, 'Stored source file not found.', 404);
+        }
+        try {
+            $profile = UdvpIngest::profileAndRecommend((string)$source['stored_path'], (string)$source['source_type']);
+            $savedMap = $source['field_mapping_json'] ? json_decode((string)$source['field_mapping_json'], true) : [];
+            if (is_array($savedMap) && !empty($savedMap)) {
+                $profile['recommendedMapping'] = array_merge($profile['recommendedMapping'], $savedMap);
+            }
+            self::json(true, [
+                'sourceId' => (int)$source['id'],
+                'name' => $source['name'],
+                'fileName' => $source['original_filename'],
+                'sourceType' => $source['source_type'],
+                'fileSize' => (int)$source['file_size'],
+                'canonicalFields' => UdvpIngest::CANONICAL_FIELDS,
+                'profile' => $profile,
+            ]);
+        } catch (Throwable $e) {
+            self::json(false, null, $e->getMessage(), 422);
+        }
+    }
+
+    private static function handleDeleteSource(PDO $pdo, array $user): void
+    {
+        $body = self::readJsonBody();
+        $sourceId = (int)($body['sourceId'] ?? 0);
+        $wsId = (int)($_SESSION['workspace_id'] ?? 1);
+        $stmt = $pdo->prepare("SELECT id, original_filename, stored_path FROM data_sources WHERE id = ? AND workspace_id = ? LIMIT 1");
+        $stmt->execute([$sourceId, $wsId]);
+        $source = $stmt->fetch();
+        if (!$source) {
+            self::json(false, null, 'Data source not found.', 404);
+        }
+
+        $pdo->prepare("DELETE FROM import_errors WHERE source_id = ?")->execute([$sourceId]);
+        $pdo->prepare("DELETE FROM import_records WHERE source_id = ?")->execute([$sourceId]);
+        $pdo->prepare("DELETE FROM data_sources WHERE id = ?")->execute([$sourceId]);
+        if (!empty($source['stored_path']) && is_file((string)$source['stored_path'])) {
+            @unlink((string)$source['stored_path']);
+        }
+
+        UdvpSecurity::audit($pdo, (int)$user['id'], 'data.delete_source', 'data_source', (string)$sourceId, ['filename' => $source['original_filename']]);
+        self::json(true, ['deleted' => $sourceId]);
+    }
+
+    private static function handleDashboardAnalytics(PDO $pdo): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $range = (string)($_GET['range'] ?? '7d');
         self::json(true, UdvpAnalytics::computeMetrics($pdo, $wsId, $range));
     }
 
-    private static function handleMachineDetail(PDO $pdo): never
+    private static function handleMachineDetail(PDO $pdo): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $machineId = trim((string)($_GET['machineId'] ?? ''));
@@ -2941,7 +3005,7 @@ final class UdvpApi
         ]);
     }
 
-    private static function handleExplorerData(PDO $pdo): never
+    private static function handleExplorerData(PDO $pdo): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $page = max(1, (int)($_GET['page'] ?? 1));
@@ -3001,7 +3065,7 @@ final class UdvpApi
         ]);
     }
 
-    private static function handleQualitySummary(PDO $pdo): never
+    private static function handleQualitySummary(PDO $pdo): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $sStmt = $pdo->prepare(
@@ -3040,13 +3104,13 @@ final class UdvpApi
         ]);
     }
 
-    private static function handleKpiDiscovery(PDO $pdo): never
+    private static function handleKpiDiscovery(PDO $pdo): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         self::json(true, UdvpAnalytics::discoverKpis($pdo, $wsId));
     }
 
-    private static function handleToggleKpi(PDO $pdo, array $user): never
+    private static function handleToggleKpi(PDO $pdo, array $user): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $body = self::readJsonBody();
@@ -3094,7 +3158,7 @@ final class UdvpApi
         self::json(true, ['kpiKey' => $key, 'isEnabled' => $enable === 1]);
     }
 
-    private static function handleKpiManagementData(PDO $pdo): never
+    private static function handleKpiManagementData(PDO $pdo): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $discovery = UdvpAnalytics::discoverKpis($pdo, $wsId);
@@ -3172,7 +3236,7 @@ final class UdvpApi
         ]);
     }
 
-    private static function handleSaveKpi(PDO $pdo, array $user): never
+    private static function handleSaveKpi(PDO $pdo, array $user): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $body = self::readJsonBody();
@@ -3301,7 +3365,7 @@ final class UdvpApi
         self::json(true, ['kpiKey' => $key]);
     }
 
-    private static function handlePreviewKpi(PDO $pdo): never
+    private static function handlePreviewKpi(PDO $pdo): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $field = trim((string)($_GET['field'] ?? ''));
@@ -3352,7 +3416,7 @@ final class UdvpApi
         ]);
     }
 
-    private static function handleExportKpi(PDO $pdo): never
+    private static function handleExportKpi(PDO $pdo): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $key = trim((string)($_GET['key'] ?? ''));
@@ -3404,7 +3468,7 @@ final class UdvpApi
         exit;
     }
 
-    private static function handleDashboardsList(PDO $pdo, array $user): never
+    private static function handleDashboardsList(PDO $pdo, array $user): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $canEdit = in_array($user['role'], ['admin', 'analyst'], true);
@@ -3416,7 +3480,7 @@ final class UdvpApi
         self::json(true, ['items' => $stmt->fetchAll(), 'canEdit' => $canEdit]);
     }
 
-    private static function handleSaveDashboard(PDO $pdo, array $user): never
+    private static function handleSaveDashboard(PDO $pdo, array $user): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $body = self::readJsonBody();
@@ -3478,7 +3542,7 @@ final class UdvpApi
         self::json(true, ['id' => $id, 'status' => $status]);
     }
 
-    private static function handleSetDatasetClass(PDO $pdo, array $user): never
+    private static function handleSetDatasetClass(PDO $pdo, array $user): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $body = self::readJsonBody();
@@ -3500,7 +3564,7 @@ final class UdvpApi
         self::json(true, ['datasetClass' => $classType]);
     }
 
-    private static function handleReportExport(PDO $pdo): never
+    private static function handleReportExport(PDO $pdo): void
     {
         $wsId = (int)($_SESSION['workspace_id'] ?? 1);
         $range = (string)($_GET['range'] ?? '7d');
@@ -3525,7 +3589,7 @@ final class UdvpApi
         exit;
     }
 
-    private static function handleAdminData(PDO $pdo): never
+    private static function handleAdminData(PDO $pdo): void
     {
         $users = $pdo->query("SELECT id, username, email, full_name, role, is_active, last_login_at, created_at FROM users ORDER BY id ASC")->fetchAll();
         $workspaces = $pdo->query("SELECT id, name, code, timezone, created_at FROM workspaces ORDER BY id ASC")->fetchAll();
@@ -3537,7 +3601,7 @@ final class UdvpApi
         self::json(true, ['users' => $users, 'workspaces' => $workspaces, 'auditLogs' => $logs]);
     }
 
-    private static function handleAdminCreateUser(PDO $pdo, array $admin): never
+    private static function handleAdminCreateUser(PDO $pdo, array $admin): void
     {
         $body = self::readJsonBody();
         $username = trim((string)($body['username'] ?? ''));
@@ -3566,7 +3630,7 @@ final class UdvpApi
         }
     }
 
-    private static function handleAdminToggleUser(PDO $pdo, array $admin): never
+    private static function handleAdminToggleUser(PDO $pdo, array $admin): void
     {
         $body = self::readJsonBody();
         $targetId = (int)($body['userId'] ?? 0);
@@ -3578,7 +3642,7 @@ final class UdvpApi
         self::json(true, ['userId' => $targetId]);
     }
 
-    private static function handleAdminCreateWorkspace(PDO $pdo, array $admin): never
+    private static function handleAdminCreateWorkspace(PDO $pdo, array $admin): void
     {
         $body = self::readJsonBody();
         $name = trim((string)($body['name'] ?? ''));
@@ -3597,7 +3661,7 @@ final class UdvpApi
         }
     }
 
-    private static function handleChangePassword(PDO $pdo, array $user): never
+    private static function handleChangePassword(PDO $pdo, array $user): void
     {
         $body = self::readJsonBody();
         $curr = (string)($body['currentPassword'] ?? '');
